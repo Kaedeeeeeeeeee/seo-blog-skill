@@ -10,7 +10,7 @@
 
 import { spawnSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { writeFileSync, rmSync, mkdirSync, existsSync, readFileSync } from "node:fs";
+import { writeFileSync, rmSync, mkdirSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { exit } from "node:process";
 import { fileURLToPath } from "node:url";
@@ -430,6 +430,21 @@ test("expand and qa accept a quoted glob", async () => {
   const q = await runAsync(["qa", "content/blog/en/*.mdx"]);
   if (q.status !== 0) throw new Error(`qa exit ${q.status}: ${q.stdout}`);
   if (!/2\/2 clean/.test(q.stdout)) throw new Error(`expected 2/2 clean: ${q.stdout}`);
+});
+
+test("expand handles the same draft passed twice in parallel once", async () => {
+  setupTmp();
+  writeConfig({ llm: stubLlmConfig() });
+  const f = path.join(TMP, "content/blog/en/stub.mdx");
+  writeFileSync(f, OUTLINE);
+  stubCalls = 0;
+  stubReply = () => ({ content: EXPANDED, finish_reason: "stop" });
+  const r = await runAsync(["expand", "--concurrency=2", f, "content/blog/en/*.mdx"]);
+  if (r.status !== 0) throw new Error(`exit ${r.status}: ${r.stderr || r.stdout}`);
+  if (stubCalls !== 1) throw new Error(`expected 1 LLM call, got ${stubCalls}`);
+  if (readFileSync(f, "utf8") !== EXPANDED) throw new Error("post not expanded");
+  const leftovers = readdirSync(path.join(TMP, "content/blog/en")).filter((n) => n.endsWith(".expand-tmp"));
+  if (leftovers.length) throw new Error(`temp files left behind: ${leftovers.join(", ")}`);
 });
 
 test("expand rejects a non-numeric --concurrency", async () => {
