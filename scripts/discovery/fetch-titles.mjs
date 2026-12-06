@@ -13,6 +13,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { argv, exit } from "node:process";
 import { runPool } from "../lib/pool.mjs";
+import { parsePositiveInt } from "../lib/args.mjs";
 
 const TITLE_RE = /<title[^>]*>([\s\S]*?)<\/title>/i;
 const META_DESC_RE = /<meta[^>]+name=["']description["'][^>]*content=["']([^"']+)["']/i;
@@ -35,7 +36,7 @@ function decodeHtml(s) {
 function parseArgs(args) {
   const out = { input: null, concurrency: 5, output: null };
   for (const a of args) {
-    if (a.startsWith("--concurrency=")) out.concurrency = parseInt(a.slice(14), 10);
+    if (a.startsWith("--concurrency=")) out.concurrency = parsePositiveInt(a.slice(14), "--concurrency");
     else if (a.startsWith("--output=")) out.output = a.slice(9);
     else if (a === "--help" || a === "-h") {
       console.log("fetch-titles: extract title/description/H1-H2 from URL list\n\nUsage: fetch-titles urls.txt [--concurrency=N] [--output=titles.tsv]");

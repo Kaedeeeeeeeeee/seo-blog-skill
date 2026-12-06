@@ -86,7 +86,25 @@ async function prompt(rl, question, fallback) {
   return ans || fallback;
 }
 
+function printHelp() {
+  console.log(`init: create seo-blog.config.json, style-guide.md and topics.csv in the current directory
+
+Usage:
+  init [--non-interactive]
+
+Refuses to run if any of the three files already exists.
+
+Options:
+  --non-interactive  Use defaults without prompting
+  --help, -h         Show this message
+`);
+}
+
 async function main() {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    printHelp();
+    return;
+  }
   const interactive = !argv.includes("--non-interactive");
   const cwd = process.cwd();
 

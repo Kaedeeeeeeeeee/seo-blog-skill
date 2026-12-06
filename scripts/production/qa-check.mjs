@@ -4,7 +4,8 @@
 // Checks:
 //   - frontmatter required fields present
 //   - no forbidden phrases (config.style.forbiddenPhrases)
-//   - internal links resolve (file exists for /blog/{slug} pattern)
+//   - internal links resolve: /blog/{slug} must exist in the same locale,
+//     either among the files passed in or already in {contentDir}/{locale}/
 //   - content length in target range
 //   - no SUBAGENT NOTES leftover
 //   - status:draft removed
@@ -15,7 +16,8 @@
 // Exits 0 if all clean, 1 if any errors.
 
 import { readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
+import { expandFileArgs } from "../lib/args.mjs";
 import path from "node:path";
 import { argv, exit } from "node:process";
 import { loadConfig } from "../lib/config.mjs";
@@ -42,7 +44,7 @@ function printHelp() {
   console.log(`qa-check: validate MDX files for publication
 
 Usage:
-  qa-check [--config=path] [--strict] <file> [<file>...]
+  qa-check [--config=path] [--strict] <file|glob> [...]
 
 Exits 0 if all clean, 1 if any errors.
 
@@ -53,7 +55,7 @@ Options:
 `);
 }
 
-function checkOne(filePath, body, data, config, slugIndex) {
+function checkOne(filePath, body, data, config, slugIndex, projectRoot) {
   const issues = [];
   const warnings = [];
 
@@ -81,7 +83,7 @@ function checkOne(filePath, body, data, config, slugIndex) {
     const m = href.match(/^\/blog\/([a-z0-9-]+)/);
     if (m) {
       const slug = m[1];
-      if (!slugIndex.has(slug)) {
+      if (!slugIndex.has(localeOf(filePath, config, projectRoot), slug)) {
         issues.push(`body: broken internal link → /blog/${slug} (target file not found)`);
       }
     }
@@ -96,16 +98,31 @@ function checkOne(filePath, body, data, config, slugIndex) {
   return { issues, warnings, chars };
 }
 
+const POST_EXT = /\.(mdx?|markdown)$/;
+
+/** Locale of a post: its parent directory when that is a configured locale,
+ *  otherwise the default locale. */
+function localeOf(filePath, config, projectRoot) {
+  const parent = path.basename(path.dirname(path.resolve(filePath)));
+  return config.site.locales.includes(parent) ? parent : config.site.defaultLocale;
+}
+
+/** Index slugs per locale from the files being checked plus every post that
+ *  already exists under {contentDir}/{locale}/, so links to older posts are
+ *  not reported as broken and a ja post cannot link to an en-only slug. */
 function buildSlugIndex(files, config, projectRoot) {
-  // Index all known slugs across all locales so internal-link check works.
-  // We index from the file list passed in (assumes user runs qa-check on
-  // the full set or has previously committed siblings).
-  const idx = new Set();
-  for (const f of files) {
-    const base = path.basename(f).replace(/\.(mdx?|markdown)$/, "");
-    idx.add(base);
+  const byLocale = new Map(config.site.locales.map((l) => [l, new Set()]));
+  const add = (locale, file) => {
+    if (!byLocale.has(locale)) byLocale.set(locale, new Set());
+    byLocale.get(locale).add(path.basename(file).replace(POST_EXT, ""));
+  };
+  for (const locale of config.site.locales) {
+    const dir = path.join(projectRoot, config.site.contentDir, locale);
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) if (POST_EXT.test(name)) add(locale, name);
   }
-  return idx;
+  for (const f of files) add(localeOf(f, config, projectRoot), f);
+  return { has: (locale, slug) => byLocale.get(locale)?.has(slug) ?? false };
 }
 
 async function main() {
@@ -116,6 +133,9 @@ async function main() {
   }
 
   const { config, projectRoot } = await loadConfig(args.config);
+  const { files: expanded, unmatched } = expandFileArgs(args.files);
+  // Unmatched patterns stay in the list so the loop reports them as errors.
+  args.files = [...expanded, ...unmatched];
   const slugIndex = buildSlugIndex(args.files, config, projectRoot);
 
   let totalIssues = 0;
@@ -130,7 +150,7 @@ async function main() {
     }
     const raw = await readFile(filePath, "utf8");
     const { data, content } = fmParse(raw);
-    const { issues, warnings, chars } = checkOne(filePath, content, data, config, slugIndex);
+    const { issues, warnings, chars } = checkOne(filePath, content, data, config, slugIndex, projectRoot);
 
     if (issues.length === 0 && warnings.length === 0) {
       okCount++;

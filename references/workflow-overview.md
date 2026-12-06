@@ -53,13 +53,14 @@ The 9-step author flow, with config schema reference.
 **6. expand** — `seo-blog expand --concurrency=4 'content/blog/ja/*.mdx'`
    - Reads each file, sends to configured LLM with style guide injected
    - LLM expands bullets into prose, removes draft status, removes any SUBAGENT NOTES
-   - Writes back to disk
+   - Writes back to disk only after checking the output (not truncated, frontmatter parses, every H2 kept)
+   - Skips files without `status: draft` (already expanded); `--force` redoes them
    - Concurrency 1-8 recommended; rate limit varies by provider
 
 **7. qa** — `seo-blog qa 'content/blog/ja/*.mdx'`
    - Validates frontmatter has all required fields
    - Scans for forbidden phrases from config
-   - Checks `/blog/{slug}` internal links resolve to existing files
+   - Checks `/blog/{slug}` internal links resolve to a post in the same locale (files passed in, or already in `contentDir/{locale}/`)
    - Warns if content length is way out of target range
    - Exits 1 if any errors (CI-friendly)
 

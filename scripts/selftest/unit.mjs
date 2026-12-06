@@ -8,7 +8,8 @@
 //
 // Avoids real LLM calls by using a stub provider.
 
-import { spawnSync } from "node:child_process";
+import { spawnSync, spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { writeFileSync, rmSync, mkdirSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { exit } from "node:process";
@@ -277,11 +278,219 @@ test("pre-flight catches missing API key", () => {
   if (!/API key/.test(r.stdout)) throw new Error("expected API key check");
 });
 
+// ---- expand / qa / init regressions (stub LLM server, no real API) ----
+
+// The stub answers OpenAI-compatible chat/completions with whatever
+// stubReply(userPrompt) returns: { content, finish_reason }.
+let stubReply = () => ({ content: "", finish_reason: "stop" });
+let stubCalls = 0;
+const stub = createServer((req, res) => {
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", () => {
+    stubCalls++;
+    const user = JSON.parse(body).messages.find((m) => m.role === "user").content;
+    const { content, finish_reason } = stubReply(user);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      choices: [{ message: { content }, finish_reason }],
+      usage: { prompt_tokens: 10, completion_tokens: 20 },
+    }));
+  });
+});
+await new Promise((r) => stub.listen(0, "127.0.0.1", r));
+const STUB_ENDPOINT = `http://127.0.0.1:${stub.address().port}/v1/chat/completions`;
+
+function runAsync(args, env = {}) {
+  return new Promise((resolve) => {
+    const child = spawn("node", [CLI, ...args], { cwd: TMP, env: { ...process.env, STUB_KEY: "x", ...env } });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+function stubLlmConfig(extra = {}) {
+  return { provider: "deepseek", model: "stub", endpoint: STUB_ENDPOINT, apiKeyEnv: "STUB_KEY", temperature: 0.3, ...extra };
+}
+
+const OUTLINE = `---
+title: Stub Post
+description: A stub post.
+date: "2026-04-27"
+tags: ["x"]
+status: draft
+---
+
+## First Heading
+
+- fact one
+
+## Second Heading
+
+- fact two
+`;
+
+const EXPANDED = `---
+title: Stub Post
+description: A stub post.
+date: "2026-04-27"
+tags: ["x"]
+---
+
+## First Heading
+
+Fact one, written out as prose.
+
+## Second Heading
+
+Fact two, written out as prose.
+`;
+
+test("expand writes the LLM output for a draft and removes status", async () => {
+  setupTmp();
+  writeConfig({ llm: stubLlmConfig() });
+  const f = path.join(TMP, "content/blog/en/stub.mdx");
+  writeFileSync(f, OUTLINE);
+  stubReply = () => ({ content: EXPANDED, finish_reason: "stop" });
+  const r = await runAsync(["expand", f]);
+  if (r.status !== 0) throw new Error(`exit ${r.status}: ${r.stderr || r.stdout}`);
+  if (readFileSync(f, "utf8") !== EXPANDED) throw new Error("file not replaced with expanded output");
+});
+
+test("expand skips already-expanded files on re-run (no LLM call)", async () => {
+  setupTmp();
+  writeConfig({ llm: stubLlmConfig() });
+  const f = path.join(TMP, "content/blog/en/done.mdx");
+  writeFileSync(f, EXPANDED);
+  stubCalls = 0;
+  const r = await runAsync(["expand", f]);
+  if (r.status !== 0) throw new Error(`exit ${r.status}: ${r.stderr || r.stdout}`);
+  if (stubCalls !== 0) throw new Error(`expected 0 LLM calls, got ${stubCalls}`);
+  if (readFileSync(f, "utf8") !== EXPANDED) throw new Error("finished post was modified");
+});
+
+test("expand --force re-expands a finished post", async () => {
+  setupTmp();
+  writeConfig({ llm: stubLlmConfig() });
+  const f = path.join(TMP, "content/blog/en/done.mdx");
+  writeFileSync(f, EXPANDED);
+  stubCalls = 0;
+  stubReply = () => ({ content: EXPANDED, finish_reason: "stop" });
+  const r = await runAsync(["expand", "--force", f]);
+  if (r.status !== 0 || stubCalls !== 1) throw new Error(`exit ${r.status}, calls ${stubCalls}`);
+});
+
+test("expand keeps the outline when the LLM output is truncated", async () => {
+  setupTmp();
+  writeConfig({ llm: stubLlmConfig() });
+  const f = path.join(TMP, "content/blog/en/stub.mdx");
+  writeFileSync(f, OUTLINE);
+  stubReply = () => ({ content: EXPANDED.slice(0, 120), finish_reason: "length" });
+  const r = await runAsync(["expand", f]);
+  if (r.status !== 1) throw new Error(`expected exit 1, got ${r.status}`);
+  if (!/cut off/.test(r.stdout + r.stderr)) throw new Error("expected truncation message");
+  if (readFileSync(f, "utf8") !== OUTLINE) throw new Error("outline was overwritten");
+});
+
+test("expand keeps the outline when the output drops an H2", async () => {
+  setupTmp();
+  writeConfig({ llm: stubLlmConfig() });
+  const f = path.join(TMP, "content/blog/en/stub.mdx");
+  writeFileSync(f, OUTLINE);
+  stubReply = () => ({ content: EXPANDED.replace("## Second Heading", "Second part"), finish_reason: "stop" });
+  const r = await runAsync(["expand", f]);
+  if (r.status !== 1) throw new Error(`expected exit 1, got ${r.status}`);
+  if (!/Second Heading/.test(r.stdout + r.stderr)) throw new Error("expected missing-H2 message");
+  if (readFileSync(f, "utf8") !== OUTLINE) throw new Error("outline was overwritten");
+});
+
+test("custom provider without pricing works (cost reported as $0)", async () => {
+  setupTmp();
+  writeConfig({ llm: stubLlmConfig({ provider: "my-gateway" }) });
+  const f = path.join(TMP, "content/blog/en/stub.mdx");
+  writeFileSync(f, OUTLINE);
+  stubReply = () => ({ content: EXPANDED, finish_reason: "stop" });
+  const r = await runAsync(["expand", f]);
+  if (r.status !== 0) throw new Error(`exit ${r.status}: ${r.stderr || r.stdout}`);
+  if (!/\$0\.0000 total/.test(r.stdout)) throw new Error(`expected $0 cost, got: ${r.stdout}`);
+});
+
+test("expand and qa accept a quoted glob", async () => {
+  setupTmp();
+  writeConfig({ llm: stubLlmConfig() });
+  writeFileSync(path.join(TMP, "content/blog/en/a.mdx"), OUTLINE);
+  writeFileSync(path.join(TMP, "content/blog/en/b.mdx"), OUTLINE);
+  stubCalls = 0;
+  stubReply = () => ({ content: EXPANDED, finish_reason: "stop" });
+  const e = await runAsync(["expand", "content/blog/en/*.mdx"]);
+  if (e.status !== 0 || stubCalls !== 2) throw new Error(`expand exit ${e.status}, calls ${stubCalls}: ${e.stderr}`);
+  const q = await runAsync(["qa", "content/blog/en/*.mdx"]);
+  if (q.status !== 0) throw new Error(`qa exit ${q.status}: ${q.stdout}`);
+  if (!/2\/2 clean/.test(q.stdout)) throw new Error(`expected 2/2 clean: ${q.stdout}`);
+});
+
+test("expand rejects a non-numeric --concurrency", async () => {
+  setupTmp();
+  writeConfig({ llm: stubLlmConfig() });
+  const f = path.join(TMP, "content/blog/en/stub.mdx");
+  writeFileSync(f, OUTLINE);
+  const r = await runAsync(["expand", "--concurrency=four", f]);
+  if (r.status !== 1) throw new Error(`expected exit 1, got ${r.status}`);
+  if (!/positive integer/.test(r.stderr)) throw new Error(`expected error message, got: ${r.stderr}`);
+});
+
+const LINKING_POST = (target) => `---
+title: Linker
+description: Links to another post.
+date: "2026-04-27"
+tags: ["x"]
+---
+
+## Heading
+
+See [the other post](/blog/${target}) for background on this topic and more examples.
+`;
+
+test("qa accepts links to existing posts that were not passed in", () => {
+  setupTmp();
+  writeConfig();
+  writeFileSync(path.join(TMP, "content/blog/en/older-post.mdx"), EXPANDED);
+  const f = path.join(TMP, "content/blog/en/linker.mdx");
+  writeFileSync(f, LINKING_POST("older-post"));
+  const r = run(["qa", f]);
+  if (r.status !== 0) throw new Error(`expected exit 0, got ${r.status}: ${r.stdout}`);
+});
+
+test("qa flags a link to a slug that only exists in another locale", () => {
+  setupTmp();
+  writeConfig({ site: { url: "https://test.example.com", contentDir: "content/blog", locales: ["en", "ja"], defaultLocale: "en" } });
+  mkdirSync(path.join(TMP, "content/blog/ja"), { recursive: true });
+  writeFileSync(path.join(TMP, "content/blog/en/en-only.mdx"), EXPANDED);
+  const f = path.join(TMP, "content/blog/ja/linker.mdx");
+  writeFileSync(f, LINKING_POST("en-only"));
+  const r = run(["qa", f]);
+  if (r.status !== 1) throw new Error(`expected exit 1, got ${r.status}`);
+  if (!/broken internal link/.test(r.stdout)) throw new Error(`expected broken link: ${r.stdout}`);
+});
+
+test("init --help prints usage and writes nothing", () => {
+  setupTmp();
+  const r = spawnSync("node", [CLI, "init", "--help"], { encoding: "utf8", cwd: TMP, input: "\n\n\n\n\n\n\n\n\n\n" });
+  if (r.status !== 0) throw new Error(`exit ${r.status}`);
+  if (!/Usage:/.test(r.stdout)) throw new Error(`expected usage text, got: ${r.stdout}`);
+  for (const name of ["seo-blog.config.json", "style-guide.md", "topics.csv"]) {
+    if (existsSync(path.join(TMP, name))) throw new Error(`${name} was written`);
+  }
+});
+
 let passed = 0;
 let failed = 0;
 for (const t of tests) {
   try {
-    t.fn();
+    await t.fn();
     console.log(`✓ ${t.name}`);
     passed++;
   } catch (e) {
@@ -290,6 +499,7 @@ for (const t of tests) {
   }
 }
 
+stub.close();
 if (existsSync(TMP)) rmSync(TMP, { recursive: true, force: true });
 
 console.log(`\n${passed}/${tests.length} passed`);

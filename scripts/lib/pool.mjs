@@ -31,9 +31,8 @@ export async function runPool(items, workerCount, fn, onResult, onError) {
     }
   }
 
-  await Promise.all(
-    Array.from({ length: Math.min(workerCount, items.length) }, () => worker()),
-  );
+  const workers = Math.min(Math.max(1, Math.floor(workerCount) || 1), items.length);
+  await Promise.all(Array.from({ length: workers }, () => worker()));
 
   const wallSec = (Date.now() - t0) / 1000;
   return { ok: okCount, errors, wallSec };

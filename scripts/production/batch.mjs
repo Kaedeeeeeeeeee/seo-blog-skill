@@ -13,6 +13,7 @@ import { readFile } from "node:fs/promises";
 import { loadConfig } from "../lib/config.mjs";
 import { parseCsv } from "../lib/csv.mjs";
 import { runQualityGate } from "../safety/quality-gate.mjs";
+import { parsePositiveInt } from "../lib/args.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -30,7 +31,7 @@ function parseArgs(args) {
   for (const a of args) {
     if (a.startsWith("--csv=")) out.csv = a.slice(6);
     else if (a.startsWith("--config=")) out.config = a.slice(9);
-    else if (a.startsWith("--concurrency=")) out.concurrency = parseInt(a.slice(14), 10);
+    else if (a.startsWith("--concurrency=")) out.concurrency = parsePositiveInt(a.slice(14), "--concurrency");
     else if (a === "--skip-expand") out.skipExpand = true;
     else if (a === "--skip-qa") out.skipQa = true;
     else if (a === "--acknowledge-scale") out.acknowledgeScale = true;
@@ -106,7 +107,9 @@ async function main() {
     return;
   }
 
-  // Build glob of files to expand: contentDir/{locale}/{slug}.{ext} for each row
+  // Files for every CSV row. expand skips rows that are already expanded
+  // (no status: draft), so re-running batch after a partial failure only
+  // spends API calls on the outlines that are still drafts.
   const ext = config.output.format === "md" ? "md" : "mdx";
   const filesToExpand = records.map((r) =>
     path.join(
