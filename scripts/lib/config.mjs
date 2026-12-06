@@ -101,6 +101,17 @@ function validateConfig(config, source) {
   if (!llm.endpoint) throw new Error("config.llm.endpoint is required for unknown providers");
   if (!llm.apiKeyEnv) throw new Error("config.llm.apiKeyEnv is required for unknown providers");
   if (typeof llm.temperature !== "number") llm.temperature = 0.3;
+  if (!llm.pricing) {
+    // Unknown provider without pricing: still work, just report $0 cost.
+    llm.pricing = { inputPerM: 0, outputPerM: 0 };
+  }
+  for (const k of ["inputPerM", "outputPerM"]) {
+    if (llm.pricing[k] === undefined) llm.pricing[k] = 0;
+    if (typeof llm.pricing[k] !== "number" || llm.pricing[k] < 0)
+      throw new Error(`config.llm.pricing.${k} must be a non-negative number`);
+  }
+  if (llm.maxTokens !== undefined && (!Number.isInteger(llm.maxTokens) || llm.maxTokens < 1))
+    throw new Error("config.llm.maxTokens must be a positive integer");
 
   // style
   const { style } = config;

@@ -28,13 +28,21 @@ export async function callLLM(config, { system, user }) {
   }
 
   const ms = Date.now() - t0;
-  const { inputPerM, outputPerM } = config.llm.pricing;
+  const { inputPerM = 0, outputPerM = 0 } = config.llm.pricing ?? {};
   const costUSD =
     ((result.inputTokens ?? 0) * inputPerM +
       (result.outputTokens ?? 0) * outputPerM) /
     1_000_000;
+  if (result.truncated) {
+    throw new TruncatedOutputError(
+      `LLM output was cut off at the token limit (${result.outputTokens ?? "?"} output tokens, ` +
+        `$${costUSD.toFixed(4)} spent). Nothing was written. Raise config.llm.maxTokens or shorten style.targetLength.`,
+    );
+  }
   return { ...result, ms, costUSD };
 }
+
+export class TruncatedOutputError extends Error {}
 
 async function callOpenAICompat(config, { system, user }) {
   const res = await fetch(config.llm.endpoint, {
@@ -50,6 +58,7 @@ async function callOpenAICompat(config, { system, user }) {
         { role: "user", content: user },
       ],
       temperature: config.llm.temperature,
+      ...(config.llm.maxTokens ? { max_tokens: config.llm.maxTokens } : {}),
     }),
   });
   if (!res.ok) {
@@ -64,6 +73,7 @@ async function callOpenAICompat(config, { system, user }) {
     text,
     inputTokens: usage.prompt_tokens,
     outputTokens: usage.completion_tokens,
+    truncated: data.choices?.[0]?.finish_reason === "length",
   };
 }
 
@@ -77,7 +87,7 @@ async function callAnthropic(config, { system, user }) {
     },
     body: JSON.stringify({
       model: config.llm.model,
-      max_tokens: 4096,
+      max_tokens: config.llm.maxTokens ?? 4096,
       system,
       messages: [{ role: "user", content: user }],
       temperature: config.llm.temperature,
@@ -94,6 +104,7 @@ async function callAnthropic(config, { system, user }) {
     text,
     inputTokens: data.usage?.input_tokens,
     outputTokens: data.usage?.output_tokens,
+    truncated: data.stop_reason === "max_tokens",
   };
 }
 
@@ -105,7 +116,10 @@ async function callGemini(config, { system, user }) {
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: "user", parts: [{ text: user }] }],
-      generationConfig: { temperature: config.llm.temperature },
+      generationConfig: {
+        temperature: config.llm.temperature,
+        ...(config.llm.maxTokens ? { maxOutputTokens: config.llm.maxTokens } : {}),
+      },
     }),
   });
   if (!res.ok) {
@@ -120,6 +134,7 @@ async function callGemini(config, { system, user }) {
     text,
     inputTokens: usage.promptTokenCount,
     outputTokens: usage.candidatesTokenCount,
+    truncated: data.candidates?.[0]?.finishReason === "MAX_TOKENS",
   };
 }
 

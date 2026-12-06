@@ -77,13 +77,15 @@ node {SKILL_DIR}/scripts/cli.mjs expand --concurrency=4 'content/blog/ja/*.mdx'
 
 Uses configured LLM provider. See [references/llm-providers.md](./references/llm-providers.md) for setup per provider.
 
+The quoted glob is expanded by the script, so it works the same in bash and zsh. Only files still marked `status: draft` are expanded: re-running expand (or batch) skips finished posts instead of overwriting them; add `--force` to redo them on purpose. If the LLM output is cut off at the token limit, or loses the frontmatter or an H2 heading, the file is left unchanged and the run reports an error.
+
 ### 4. QA
 
 ```
 node {SKILL_DIR}/scripts/cli.mjs qa 'content/blog/ja/*.mdx'
 ```
 
-Reports: forbidden phrases, broken internal links, frontmatter issues, length out of range.
+Reports: forbidden phrases, broken internal links (checked against posts in the same locale, including ones already in `contentDir`), frontmatter issues, length out of range.
 
 ### 5. Or one-shot batch
 

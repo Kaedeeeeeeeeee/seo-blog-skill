@@ -132,6 +132,12 @@ DEEPSEEK_API_KEY=sk-...
 
 Then run scripts via `node --env-file=.env.local ...`, or export in shell, or use a process manager that loads it.
 
+## Output length (`maxTokens`)
+
+Set `config.llm.maxTokens` to raise the output cap. Anthropic defaults to 4096; OpenAI-compatible providers and Gemini use their own default when unset. If a response hits the cap, expand stops for that file and leaves it unchanged instead of writing a truncated post.
+
+`pricing` is optional for custom providers. Without it, cost is reported as $0.
+
 ## Adding a new provider (custom)
 
 If your provider doesn't speak OpenAI-compatible chat, add a native adapter:
