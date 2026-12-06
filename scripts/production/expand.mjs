@@ -14,7 +14,8 @@
 // already expanded and skipped, so re-running never overwrites finished or
 // hand-edited posts. Pass --force to expand them anyway.
 
-import { readFile, writeFile, rename } from "node:fs/promises";
+import { readFile, writeFile, rename, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { argv, exit } from "node:process";
@@ -145,9 +146,15 @@ async function expandOne(filePath, config, systemPrompt) {
   const cleaned = unwrap(result.text);
   checkExpandedOutput(original, cleaned);
   // Write to a temp file first so a crash mid-write cannot leave a half file.
-  const tmpPath = `${filePath}.expand-tmp`;
-  await writeFile(tmpPath, cleaned);
-  await rename(tmpPath, filePath);
+  // The name is unique per call so parallel runs never share a temp file.
+  const tmpPath = `${filePath}.${randomUUID()}.expand-tmp`;
+  try {
+    await writeFile(tmpPath, cleaned);
+    await rename(tmpPath, filePath);
+  } catch (e) {
+    await rm(tmpPath, { force: true });
+    throw e;
+  }
   return { filePath, chars: cleaned.length, ...result };
 }
 
@@ -162,8 +169,17 @@ async function main() {
   const styleGuide = await loadStyleGuide(config, projectRoot);
   const systemPrompt = buildSystemPrompt(config, styleGuide);
 
-  const { files: expanded, unmatched } = expandFileArgs(args.files);
+  const { files: matched, unmatched } = expandFileArgs(args.files);
   for (const u of unmatched) console.warn(`⊘ no files match: ${u}`);
+  // The same post can arrive twice (overlapping globs, duplicate CSV rows);
+  // expand each file once so two workers never write the same post.
+  const seen = new Set();
+  const expanded = matched.filter((f) => {
+    const key = path.resolve(f);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 
   // Filter to existing files
   const existing = expanded.filter((f) => {
